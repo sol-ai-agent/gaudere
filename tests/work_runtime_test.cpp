@@ -1,4 +1,5 @@
 #include <gaudere/work/Runtime.hpp>
+#include <gaudere/work/TaskSubmissionIdentity.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -84,6 +85,22 @@ public:
         return false;
     }
 
+    TaskInsertResult insert_if_absent(const Task& task) override
+    {
+        const auto existing_by_id = find(task.id);
+        const auto existing_by_key = find_by_idempotency_key(task.idempotency_key);
+        if (existing_by_id || existing_by_key) {
+            if (existing_by_id && existing_by_key
+                && existing_by_id->id == existing_by_key->id
+                && same_task_submission_definition(*existing_by_id, task)) {
+                return TaskInsertResult::duplicate;
+            }
+            return TaskInsertResult::conflict;
+        }
+        tasks.emplace(task.id, task);
+        return TaskInsertResult::inserted;
+    }
+
     void save(const Task& task) override { tasks[task.id] = task; }
 
     std::map<std::string, Task> tasks;
@@ -123,8 +140,15 @@ void test_submit_and_success()
 
     expect(runtime.submit(task("a", "key")) == SubmitResult::accepted,
            "bounded task is accepted");
-    expect(runtime.submit(task("b", "key")) == SubmitResult::duplicate,
-           "idempotency key rejects duplicate work");
+    expect(runtime.submit(task("a", "key")) == SubmitResult::duplicate,
+           "exact replay is idempotent");
+    expect(runtime.submit(task("b", "key")) == SubmitResult::invalid,
+           "key collision with another ID is a conflict");
+    expect(runtime.submit(task("a", "other-key")) == SubmitResult::invalid,
+           "ID collision with another key is a conflict");
+    expect(runtime.submit(task("a", "key", "different"))
+               == SubmitResult::invalid,
+           "replay of modified input is a conflict");
     expect(runtime.start("a", "worker"), "pending task starts");
 
     const auto running = store.find("a");

@@ -58,6 +58,23 @@ atomic TaskStore insertion contract, **not** an implementation of it. `Runtime::
 and the SQLite writer are unchanged; cross-process insert-if-absent and conflict
 handling remain pending. A matching replay does not grant permission to rerun.
 
+Submission is performed through `TaskStore::insert_if_absent()`, not the lifecycle
+`save()` upsert. The SQLite implementation uses a single `INSERT ... ON CONFLICT
+DO NOTHING` statement across the unique Task ID and idempotency key. A repeated
+submission is a `duplicate` only when every immutable definition field matches,
+even if the stored Task has already completed. A collision with different input,
+limits, kind, ID or key is rejected as `SubmitResult::invalid` by `Runtime`
+(the store reports `TaskInsertResult::conflict`). Neither case rewrites the row.
+The lifecycle writer also rejects changes to an existing Task's definition and
+all updates to terminal Tasks; these protections require no schema migration.
+
+This closes the split `find()` then `save()` race for **Task submission** on the
+SQLite backend; it does not make leasing, starting or completion multi-writer
+atomic. The runtime still requires its single-owner/owner-thread discipline,
+and a future V1/V2 cutover still needs its separate durable cursor fence and
+crash/reconciliation protocol. New TaskStore implementations must implement the
+atomic insertion contract; tests with in-memory stores are not durable claims.
+
 The task contract executes no provider call and grants no network or host capability by itself.
 
 ## Namespace conventions

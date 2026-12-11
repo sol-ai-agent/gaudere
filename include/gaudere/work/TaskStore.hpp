@@ -9,6 +9,13 @@
 
 namespace gaudere::work {
 
+/** Outcome of a single storage-atomic submission attempt. */
+enum class TaskInsertResult {
+    inserted,
+    duplicate,  // Same immutable submission definition, no row changed.
+    conflict    // ID/key already belongs to a different definition.
+};
+
 class TaskStore {
 public:
     virtual ~TaskStore() = default;
@@ -30,6 +37,15 @@ public:
         TimePoint now) const = 0;
     [[nodiscard]] virtual std::optional<TimePoint> next_lease_expiry() const = 0;
     [[nodiscard]] virtual bool has_active() const = 0;
+    /** Attempt to create a pending task without replacing any existing row.
+     *
+     * Duplicate requires the exact same immutable submission definition.
+     * Implementations must arbitrate ID AND idempotency-key collisions atomically
+     * at the storage boundary; never implement this as find() followed by save().
+     */
+    [[nodiscard]] virtual TaskInsertResult insert_if_absent(const Task& task) = 0;
+
+    /** Persist a lifecycle transition; NOT for new task submissions. */
     virtual void save(const Task& task) = 0;
 };
 

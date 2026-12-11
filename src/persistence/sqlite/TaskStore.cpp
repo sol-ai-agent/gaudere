@@ -1,4 +1,5 @@
 #include <gaudere/persistence/sqlite/TaskStore.hpp>
+#include <gaudere/work/TaskSubmissionIdentity.hpp>
 
 #include <sqlite3.h>
 
@@ -97,6 +98,54 @@ std::string text(sqlite3_stmt* statement, const int column)
                        static_cast<std::size_t>(bytes));
 }
 
+void bind_task(sqlite3* database, sqlite3_stmt* statement, const Task& task)
+{
+    bind_text(database, statement, 1, task.id);
+    bind_text(database, statement, 2, task.idempotency_key);
+    bind_text(database, statement, 3, task.kind);
+    bind_text(database, statement, 4, task.input_content_type);
+    bind_text(database, statement, 5, task.input);
+    sqlite3_bind_int64(statement, 6,
+                       static_cast<sqlite3_int64>(task.limits.max_input_bytes));
+    sqlite3_bind_int64(statement, 7,
+                       static_cast<sqlite3_int64>(task.limits.max_output_bytes));
+    sqlite3_bind_int64(statement, 8, task.limits.max_runtime.count());
+    sqlite3_bind_int64(statement, 9, task.limits.max_attempts);
+    sqlite3_bind_int64(statement, 10, task.attempts_started);
+    sqlite3_bind_int(statement, 11, static_cast<int>(task.status));
+
+    if (task.lease) {
+        bind_text(database, statement, 12, task.lease->owner);
+        sqlite3_bind_int64(statement, 13, milliseconds(task.lease->expires_at));
+    } else {
+        sqlite3_bind_null(statement, 12);
+        sqlite3_bind_null(statement, 13);
+    }
+
+    bind_text(database, statement, 14, task.cancel_reason);
+    if (task.result) {
+        bind_text(database, statement, 15, task.result->content_type);
+        bind_text(database, statement, 16, task.result->output);
+        bind_text(database, statement, 17, task.result->failure_code);
+        bind_text(database, statement, 18, task.result->failure_message);
+        if (!task.result->metadata_content_type.empty() || !task.result->metadata.empty()) {
+            bind_text(database, statement, 19,
+                      task.result->metadata_content_type);
+            bind_text(database, statement, 20, task.result->metadata);
+        } else {
+            sqlite3_bind_null(statement, 19);
+            sqlite3_bind_null(statement, 20);
+        }
+    } else {
+        sqlite3_bind_null(statement, 15);
+        sqlite3_bind_null(statement, 16);
+        sqlite3_bind_null(statement, 17);
+        sqlite3_bind_null(statement, 18);
+        sqlite3_bind_null(statement, 19);
+        sqlite3_bind_null(statement, 20);
+    }
+}
+
 Task read_task(sqlite3_stmt* statement)
 {
     Task task;
@@ -128,6 +177,16 @@ Task read_task(sqlite3_stmt* statement)
     }
     return task;
 }
+
+constexpr const char* insert_task_sql =
+    "INSERT INTO tasks ("
+    "id,idempotency_key,kind,input_content_type,input,"
+    "max_input_bytes,max_output_bytes,max_runtime_ms,max_attempts,"
+    "attempts_started,status,lease_owner,lease_expires_at_ms,cancel_reason,"
+    "result_content_type,result_output,result_failure_code,result_failure_message,"
+    "result_metadata_content_type,result_metadata"
+    ") VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)"
+    " ON CONFLICT DO NOTHING";
 
 constexpr const char* columns =
     "id,idempotency_key,kind,input_content_type,input,"
@@ -343,6 +402,34 @@ bool TaskStore::has_active() const
     throw std::runtime_error(sqlite3_errmsg(database_));
 }
 
+work::TaskInsertResult TaskStore::insert_if_absent(const Task& task)
+{
+    if (!work::valid_definition(task)) {
+        throw std::invalid_argument("insert_if_absent requires a valid pending task");
+    }
+
+    // One SQLite statement arbitrates BOTH unique constraints (id, key) across
+    // connections. A rejected insert never updates a lifecycle or result.
+    Statement statement(database_, insert_task_sql);
+    bind_task(database_, statement.get(), task);
+    if (sqlite3_step(statement.get()) != SQLITE_DONE) {
+        throw std::runtime_error(sqlite3_errmsg(database_));
+    }
+    if (sqlite3_changes(database_) == 1) {
+        return work::TaskInsertResult::inserted;
+    }
+
+    // No row was written. While the statement is still alive on this
+    // connection, classify the collision without any write or replay.
+    const auto by_id = find(task.id);
+    const auto by_key = find_by_idempotency_key(task.idempotency_key);
+    if (by_id && by_key && by_id->id == by_key->id
+        && work::same_task_submission_definition(*by_id, task)) {
+        return work::TaskInsertResult::duplicate;
+    }
+    return work::TaskInsertResult::conflict;
+}
+
 void TaskStore::save(const Task& task)
 {
     Statement statement(database_,
@@ -364,55 +451,25 @@ void TaskStore::save(const Task& task)
         "result_output=excluded.result_output,result_failure_code=excluded.result_failure_code,"
         "result_failure_message=excluded.result_failure_message,"
         "result_metadata_content_type=excluded.result_metadata_content_type,"
-        "result_metadata=excluded.result_metadata");
+        "result_metadata=excluded.result_metadata "
+        "WHERE tasks.status NOT IN (3,4,5,6) "
+        "AND tasks.idempotency_key=excluded.idempotency_key "
+        "AND tasks.kind=excluded.kind "
+        "AND tasks.input_content_type=excluded.input_content_type "
+        "AND tasks.input=excluded.input "
+        "AND tasks.max_input_bytes=excluded.max_input_bytes "
+        "AND tasks.max_output_bytes=excluded.max_output_bytes "
+        "AND tasks.max_runtime_ms=excluded.max_runtime_ms "
+        "AND tasks.max_attempts=excluded.max_attempts");
 
-    bind_text(database_, statement.get(), 1, task.id);
-    bind_text(database_, statement.get(), 2, task.idempotency_key);
-    bind_text(database_, statement.get(), 3, task.kind);
-    bind_text(database_, statement.get(), 4, task.input_content_type);
-    bind_text(database_, statement.get(), 5, task.input);
-    sqlite3_bind_int64(statement.get(), 6,
-                       static_cast<sqlite3_int64>(task.limits.max_input_bytes));
-    sqlite3_bind_int64(statement.get(), 7,
-                       static_cast<sqlite3_int64>(task.limits.max_output_bytes));
-    sqlite3_bind_int64(statement.get(), 8, task.limits.max_runtime.count());
-    sqlite3_bind_int64(statement.get(), 9, task.limits.max_attempts);
-    sqlite3_bind_int64(statement.get(), 10, task.attempts_started);
-    sqlite3_bind_int(statement.get(), 11, static_cast<int>(task.status));
-
-    if (task.lease) {
-        bind_text(database_, statement.get(), 12, task.lease->owner);
-        sqlite3_bind_int64(statement.get(), 13, milliseconds(task.lease->expires_at));
-    } else {
-        sqlite3_bind_null(statement.get(), 12);
-        sqlite3_bind_null(statement.get(), 13);
-    }
-
-    bind_text(database_, statement.get(), 14, task.cancel_reason);
-    if (task.result) {
-        bind_text(database_, statement.get(), 15, task.result->content_type);
-        bind_text(database_, statement.get(), 16, task.result->output);
-        bind_text(database_, statement.get(), 17, task.result->failure_code);
-        bind_text(database_, statement.get(), 18, task.result->failure_message);
-        if (!task.result->metadata_content_type.empty() || !task.result->metadata.empty()) {
-            bind_text(database_, statement.get(), 19,
-                      task.result->metadata_content_type);
-            bind_text(database_, statement.get(), 20, task.result->metadata);
-        } else {
-            sqlite3_bind_null(statement.get(), 19);
-            sqlite3_bind_null(statement.get(), 20);
-        }
-    } else {
-        sqlite3_bind_null(statement.get(), 15);
-        sqlite3_bind_null(statement.get(), 16);
-        sqlite3_bind_null(statement.get(), 17);
-        sqlite3_bind_null(statement.get(), 18);
-        sqlite3_bind_null(statement.get(), 19);
-        sqlite3_bind_null(statement.get(), 20);
-    }
+    bind_task(database_, statement.get(), task);
 
     if (sqlite3_step(statement.get()) != SQLITE_DONE) {
         throw std::runtime_error(sqlite3_errmsg(database_));
+    }
+    if (sqlite3_changes(database_) != 1) {
+        throw std::runtime_error(
+            "save refuses modified immutable definition or terminal Task");
     }
 }
 

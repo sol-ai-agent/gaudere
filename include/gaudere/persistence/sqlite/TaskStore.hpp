@@ -27,6 +27,8 @@ public:
         work::TimePoint now) const override;
     [[nodiscard]] std::optional<work::TimePoint> next_lease_expiry() const override;
     [[nodiscard]] bool has_active() const override;
+    [[nodiscard]] work::TaskInsertResult insert_if_absent(
+        const work::Task& task) override;
     void save(const work::Task& task) override;
 
 private:

@@ -101,11 +101,16 @@ SubmitResult Runtime::submit(const Task& task)
     if (!valid_definition(task)) {
         return SubmitResult::invalid;
     }
-    if (store_.find(task.id) || store_.find_by_idempotency_key(task.idempotency_key)) {
+    switch (store_.insert_if_absent(task)) {
+    case TaskInsertResult::inserted:
+        return SubmitResult::accepted;
+    case TaskInsertResult::duplicate:
         return SubmitResult::duplicate;
+    case TaskInsertResult::conflict:
+        // Existing callers already fail closed on invalid submission.
+        return SubmitResult::invalid;
     }
-    store_.save(task);
-    return SubmitResult::accepted;
+    return SubmitResult::unavailable;
 }
 
 bool Runtime::start(const std::string& id, std::string lease_owner)
