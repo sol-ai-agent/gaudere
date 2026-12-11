@@ -50,6 +50,14 @@ Generic transitions cannot turn an `unknown` external effect into a retry or suc
 
 `gaudere::persistence::sqlite::TaskStore` persists the task definition, lease, cancellation state, and terminal result in one SQLite row. It shares the versioned state database with the wake `ActionStore` and keeps idempotency keys unique at the database boundary.
 
+The pure `same_task_submission_definition()` helper compares an existing Task with a
+resubmitted definition, including ID, idempotency key, payload, kind and resource
+limits. Mutable lifecycle and result fields are intentionally excluded: a terminal
+Task retains its original identity. This is a preparatory building block for an
+atomic TaskStore insertion contract, **not** an implementation of it. `Runtime::submit`
+and the SQLite writer are unchanged; cross-process insert-if-absent and conflict
+handling remain pending. A matching replay does not grant permission to rerun.
+
 The task contract executes no provider call and grants no network or host capability by itself.
 
 ## Namespace conventions

@@ -5,6 +5,7 @@ check_PROGRAMS = \
 	wake_runtime_test \
 	wake_intent_runtime_test \
 	work_runtime_test \
+	task_submission_identity_test \
 	sqlite_action_store_test \
 	sqlite_budget_store_test \
 	sqlite_task_store_test \
@@ -23,6 +24,8 @@ wake_intent_runtime_test_LDADD = $(top_builddir)/src/libgaudere.la
 
 work_runtime_test_SOURCES = work_runtime_test.cpp
 work_runtime_test_LDADD = $(top_builddir)/src/libgaudere.la
+
+task_submission_identity_test_SOURCES = task_submission_identity_test.cpp
 
 sqlite_action_store_test_SOURCES = sqlite_action_store_test.cpp
 sqlite_action_store_test_LDADD = \
