@@ -1,0 +1,39 @@
+# SOURCE-ONLY DRAFT for Max/Sol review: DO NOT PUSH OR ENABLE before M4 GO.
+# The label is intentionally NOT the historical 'ubuntu-latest'; Max must
+# confirm the actual trusted local runner label and OCI isolation first.
+name: Gaudere Core - Fedora main verification
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  core-check:
+    if: forgejo.ref == 'refs/heads/main'
+    runs-on: gaudere-fedora45
+    timeout-minutes: 30
+    container:
+      image: registry.fedoraproject.org/fedora:45
+    steps:
+      - name: Install isolated Fedora build prerequisites
+        run: |
+          set -eu
+          dnf -y install autoconf automake gcc-c++ git libtool make pkgconf-pkg-config sqlite-devel nodejs
+
+      # Commit observed at upstream refs/tags/v6 on 2026-12-13.
+      # Fixed commit: never silently update a mutable release tag.
+      - name: Checkout the current Forgejo commit without persistent credentials
+        uses: https://data.forgejo.org/actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+
+      - name: Compile and run Core checks
+        run: |
+          set -eu
+          test "$FORGEJO_REF" = refs/heads/main
+          autoreconf --install --force
+          mkdir -p build
+          cd build
+          ../configure CXXFLAGS='-O2 -Wall -Wextra -Wpedantic -Werror'
+          make --jobs=2 check
